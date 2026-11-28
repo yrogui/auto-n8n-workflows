@@ -1,0 +1,595 @@
+{
+  "name": "expertiaX — Newsletter Confirm",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## expertiaX — Newsletter Confirm V1\n\n**Version** : 1.0.0 · **Date** : 2026-05-14 · **Auteur** : Yassine Rogui\n\n**Pipeline résumé** :\n1. Webhook POST `/webhook/expertiax-newsletter-confirm` (CORS limité à expertiax.com)\n2. Validate Token : trim + regex UUID v4 stricte\n3. Notion Fetch Recent (getAll limit 100)\n4. Match by Token (JS) : expiration calculée via EXPERTIAX_TOKEN_EXPIRY_DAYS\n5. IF Lead Found\n   - false → Respond TOKEN_NOT_FOUND\n   - true → Switch on State\n     - alreadyConfirmed → Respond ALREADY_CONFIRMED (silencieux, pas de PDF renvoyé)\n     - expired          → Respond TOKEN_EXPIRED (Notion non modifié)\n     - isPending        → Notion Update (Confirmé + Date confirmation)\n                          → Prepare Delivery Email (HTML charte v1.2)\n                          → Read PDF Binary (EXPERTIAX_LEAD_MAGNET_PATH)\n                          → Send Delivery Email (SMTP + attachment PDF)\n                          → Respond CONFIRMED\n     - fallback inconnu → Respond TOKEN_NOT_FOUND (safety)\n\n**Limites connues** :\n- Fetch limité à 100 leads (cohérence avec Subscribe V1)\n- Pas de retry SMTP en cas d'échec d'envoi (email perdu silencieusement, Notion reste confirmé)\n- Expiration basée sur Date inscription (Notion), pas sur une table de tokens dédiée\n\n**Credentials requis** :\n- `Notion account` (existant)\n- `EXPERTIAX SMTP contact@` (créé en Mission 02a)\n\n**Env vars requis** :\n- `EXPERTIAX_NOTION_DB_ID` (partagé avec Subscribe)\n- `EXPERTIAX_BASE_URL` (partagé avec Subscribe)\n- `EXPERTIAX_TOKEN_EXPIRY_DAYS` = 7\n- `EXPERTIAX_LEAD_MAGNET_PATH` = /var/data/expertiax/ressources/checklist-migration-ccaas-expertiax.pdf",
+        "height": 680,
+        "width": 560,
+        "color": 4
+      },
+      "id": "c1d2e3f4-a5b6-4789-cdef-012345678901",
+      "name": "Doc",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "expertiax-newsletter-confirm",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "https://expertiax.com,https://localhost:3000"
+        }
+      },
+      "id": "c1111111-1111-4111-a111-c11111111111",
+      "name": "Webhook Confirm",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        32,
+        592
+      ],
+      "webhookId": "REPLACE_ME"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === VALIDATE TOKEN ===\n// Trim + regex UUID v4 stricte (version bit = 4, variant bits = 8|9|a|b)\n\nconst body = $input.first().json.body || $input.first().json;\nconst query = $input.first().json.query || {};\nconst token = (body.token || query.token || '').trim();\n\n// UUID v4 strict : version 4 + variant bits [89ab]\nconst uuidV4Regex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;\n\nif (!token || !uuidV4Regex.test(token)) {\n  return [{ json: { success: false, error: 'TOKEN_INVALID', token: token || '' } }];\n}\n\nreturn [{ json: { success: true, token } }];"
+      },
+      "id": "c2222222-2222-4222-a222-c22222222222",
+      "name": "Validate Token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond-token-valid",
+              "leftValue": "={{ $json.success }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c3333333-3333-4333-a333-c33333333333",
+      "name": "IF Token Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        512,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "getAll",
+        "databaseId": {
+          "__rl": true,
+          "value": "={{ $env.EXPERTIAX_NOTION_DB_ID }}",
+          "mode": "id",
+          "cachedResultName": "Newsletter Leads ExpertiaX"
+        },
+        "limit": 100,
+        "options": {}
+      },
+      "id": "c4444444-4444-4444-a444-c44444444444",
+      "name": "Notion — Fetch Recent",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        752,
+        592
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_ME",
+          "name": "notionApi (à configurer)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === MATCH BY TOKEN ===\n// getAll + filter JS — robuste à toutes versions n8n\n// Inclut calcul d'expiration via EXPERTIAX_TOKEN_EXPIRY_DAYS\n\nconst targetToken = $('Validate Token').first().json.token;\nconst expiryDays = parseInt(process.env.EXPERTIAX_TOKEN_EXPIRY_DAYS || '7', 10);\nconst pages = $input.all();\n\nlet foundPage = null;\nlet foundEmail = '';\nlet foundStatus = '';\nlet foundDateInscription = null;\n\nfor (const item of pages) {\n  const page = item.json;\n  const tokenProp = page.properties?.['Token confirmation']?.rich_text?.[0]?.plain_text || '';\n  if (tokenProp.toLowerCase() === targetToken.toLowerCase()) {\n    foundPage = page;\n    foundEmail = page.properties?.['Email']?.title?.[0]?.plain_text || '';\n    foundStatus = page.properties?.['Statut']?.select?.name || '';\n    const dateRaw = page.properties?.['Date inscription']?.date?.start || '';\n    foundDateInscription = dateRaw ? new Date(dateRaw) : null;\n    break;\n  }\n}\n\nif (!foundPage) {\n  return [{ json: { found: false } }];\n}\n\n// Calcul expiration\nlet expired = false;\nlet ageDays = 0;\nif (foundDateInscription) {\n  ageDays = (Date.now() - foundDateInscription.getTime()) / (1000 * 60 * 60 * 24);\n  expired = ageDays > expiryDays;\n}\n\nconst alreadyConfirmed = foundStatus === 'Confirmé';\nconst isPending = foundStatus === 'En attente';\n\nreturn [{\n  json: {\n    found: true,\n    pageId: foundPage.id,\n    email: foundEmail.trim().toLowerCase(),\n    status: foundStatus,\n    alreadyConfirmed,\n    isPending,\n    expired,\n    ageDays: Math.round(ageDays * 10) / 10\n  }\n}];"
+      },
+      "id": "c5555555-5555-4555-a555-c55555555555",
+      "name": "Match by Token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond-lead-found",
+              "leftValue": "={{ $json.found }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c6666666-6666-4666-a666-c66666666666",
+      "name": "IF Lead Found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1232,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "rules",
+        "options": {},
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-already-confirmed",
+                    "leftValue": "={{ $json.alreadyConfirmed }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "already_confirmed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-expired",
+                    "leftValue": "={{ $json.expired }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "expired"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-pending",
+                    "leftValue": "={{ $json.isPending }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "pending"
+            }
+          ]
+        },
+        "fallbackOutput": "extra"
+      },
+      "id": "c7777777-7777-4777-a777-c77777777777",
+      "name": "Switch on State",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1472,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "update",
+        "pageId": "={{ $json.pageId }}",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Statut|select",
+              "selectValue": "Confirmé"
+            },
+            {
+              "key": "Date confirmation|date",
+              "date": "={{ new Date().toISOString() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c8888888-8888-4888-a888-c88888888888",
+      "name": "Notion — Update Lead Confirmed",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        1712,
+        512
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_ME",
+          "name": "notionApi (à configurer)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === PREPARE DELIVERY EMAIL CONTEXT ===\n// Compose le HTML de l'email de livraison du PDF (charte v1.2)\n// Tone : chaleureux mais premium grands comptes — aucun emoji\n\nconst tokenData = $('Match by Token').first().json;\nconst email = tokenData.email;\n\nconst html = `<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Votre checklist ExpertiaX</title><style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&display=swap');</style></head><body style=\"margin:0;padding:0;background-color:#FAFAF7;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;color:#0B0F14;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" bgcolor=\"#FAFAF7\"><tr><td align=\"center\" style=\"padding:32px 16px;\"><table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"max-width:600px;width:100%;background-color:#FAFAF7;\"><tr><td style=\"padding:32px 40px 24px;border-bottom:1px solid #C9CDD3;\"><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:italic;font-size:22px;color:#0B0F14;letter-spacing:-0.02em;\">expertia</span><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:normal;font-size:22px;color:#8B5A2B;letter-spacing:-0.02em;\">X</span></td></tr><tr><td style=\"padding:32px 40px 8px;\"><p style=\"margin:0;font-size:10px;font-weight:600;color:#8B5A2B;letter-spacing:0.12em;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">VOTRE CHECKLIST · AVRIL 2026</p></td></tr><tr><td style=\"padding:0 40px 24px;\"><h1 style=\"margin:0;font-family:'Instrument Serif',Georgia,serif;font-size:28px;font-weight:400;color:#0F2A44;line-height:1.25;\">Votre checklist est en pi&#232;ce jointe.</h1></td></tr><tr><td style=\"padding:0 40px 24px;\"><p style=\"margin:0 0 16px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Bonjour,</p><p style=\"margin:0 0 16px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Merci d'avoir confirm&#233; votre inscription. Vous trouverez en pi&#232;ce jointe la checklist <strong style=\"color:#0B0F14;\">&#171;&nbsp;Migration CCaaS &#8212; 25 points de contr&#244;le avant go-live&nbsp;&#187;</strong> au format PDF, bas&#233;e sur dix-huit ans de retours terrain sur plus de 400 projets livr&#233;s.</p><p style=\"margin:0 0 16px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Vous recevrez d&#233;sormais un email par mois maximum, avec des retours terrain anonymis&#233;s sur les programmes CX et CCaaS. Pas de contenu commercial d&#233;guis&#233;. D&#233;sinscription en un clic dans chaque message.</p><p style=\"margin:0 0 28px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Si vous souhaitez aller plus loin sur un projet pr&#233;cis, un audit flash 2 500&nbsp;&#8364;&nbsp;HT permet de cadrer les priorit&#233;s en 3 jours. Vous pouvez r&#233;pondre directement &#224; cet email ou prendre rendez-vous ci-dessous.</p></td></tr><tr><td align=\"center\" style=\"padding:0 40px 32px;\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td style=\"border:1px solid #0F2A44;border-radius:2px;\"><a href=\"https://expertiax.com/rdv\" target=\"_blank\" style=\"display:inline-block;padding:14px 28px;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;font-size:14px;font-weight:500;color:#0F2A44;text-decoration:none;\">Prendre rendez-vous</a></td></tr></table></td></tr><tr><td style=\"padding:0 40px;\"><hr style=\"border:none;border-top:1px solid #C9CDD3;margin:0;\"></td></tr><tr><td style=\"padding:24px 40px 8px;\"><p style=\"margin:0 0 4px;font-size:13px;color:#0B0F14;font-weight:500;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Yassine Rogui &#8212; Fondateur &amp; Practice Leader</p><p style=\"margin:0;font-size:12px;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\"><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:italic;\">expertia</span><span style=\"font-family:'Instrument Serif',Georgia,serif;color:#8B5A2B;\">X</span> &#183; Architectes de l'Exp&#233;rience Client</p></td></tr><tr><td style=\"padding:16px 40px 32px;border-top:1px solid #C9CDD3;\"><p style=\"margin:0 0 8px;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Vous recevez cet email parce que vous vous &#234;tes inscrit sur <strong>expertiax.com</strong>. Si ce n'est pas vous, ignorez ce message &#8212; aucune autre action ne sera d&#233;clench&#233;e.</p><p style=\"margin:0 0 8px;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">1 email / mois &middot; D&#233;sinscription en 1 clic dans chaque message &middot; Droits RGPD : <a href=\"mailto:contact@example.com\" style=\"color:#5C6470;\">contact@example.com</a></p><p style=\"margin:0;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">ExpertiaX SASU &middot; 60 rue Fran&#231;ois Ier 75008 Paris &middot; SIREN 992&nbsp;018&nbsp;234</p></td></tr></table></td></tr></table></body></html>`;\n\nreturn [{ json: { email, htmlBody: html } }];"
+      },
+      "id": "c9999999-9999-4999-a999-c99999999999",
+      "name": "Prepare Delivery Email Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1952,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "filePath": "={{ $env.EXPERTIAX_LEAD_MAGNET_PATH }}",
+        "options": {}
+      },
+      "id": "caaaaaaa-aaaa-4aaa-aaaa-caaaaaaaaaaa",
+      "name": "Read PDF Binary File",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [
+        2192,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "contact@example.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "Votre checklist migration CCaaS — 25 points avant go-live · ExpertiaX",
+        "emailFormat": "html",
+        "html": "={{ $json.htmlBody }}",
+        "attachments": "data",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "cbbbbbbb-bbbb-4bbb-abbb-cbbbbbbbbbbb",
+      "name": "Send Delivery Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        512
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_ME",
+          "name": "smtp (à configurer)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, status: 'confirmed', email: $('Match by Token').first().json.email }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cccccccc-cccc-4ccc-bccc-cccccccccccc",
+      "name": "Respond — Confirmed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2672,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, status: 'already_confirmed', email: $('Match by Token').first().json.email }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cddddddd-dddd-4ddd-addd-cddddddddddd",
+      "name": "Respond — Already Confirmed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1712,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'TOKEN_EXPIRED' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "ceeeeeee-eeee-4eee-aeee-ceeeeeeeeeee",
+      "name": "Respond — Token Expired",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1712,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'TOKEN_NOT_FOUND' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cfffffff-ffff-4fff-afff-cffffffffffff",
+      "name": "Respond — Token Not Found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1712,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'TOKEN_INVALID' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c0000001-0000-4000-a000-c00000000001",
+      "name": "Respond — Token Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        752,
+        752
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Confirm": {
+      "main": [
+        [
+          {
+            "node": "Validate Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Token": {
+      "main": [
+        [
+          {
+            "node": "IF Token Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Token Valid": {
+      "main": [
+        [
+          {
+            "node": "Notion — Fetch Recent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Token Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion — Fetch Recent": {
+      "main": [
+        [
+          {
+            "node": "Match by Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match by Token": {
+      "main": [
+        [
+          {
+            "node": "IF Lead Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Lead Found": {
+      "main": [
+        [
+          {
+            "node": "Switch on State",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Token Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch on State": {
+      "main": [
+        [
+          {
+            "node": "Respond — Already Confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Token Expired",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notion — Update Lead Confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Token Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion — Update Lead Confirmed": {
+      "main": [
+        [
+          {
+            "node": "Prepare Delivery Email Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Delivery Email Context": {
+      "main": [
+        [
+          {
+            "node": "Read PDF Binary File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read PDF Binary File": {
+      "main": [
+        [
+          {
+            "node": "Send Delivery Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Delivery Email": {
+      "main": [
+        [
+          {
+            "node": "Respond — Confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}

@@ -1,0 +1,233 @@
+{
+  "name": "Error Handler — Telegram",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 🚨 Cabinet Dentaire — Error Handler\n\nCe workflow reçoit automatiquement toutes les erreurs du workflow principal.\n\n**Pipeline :**\n1. Error Trigger → reçoit l'erreur\n2. Format Error → structure le message\n3. Notify Admin → alerte Telegram\n4. Log Error → note dans Notion (optionnel)\n\n**Configuration :**\nDans le workflow principal → Settings → Error Workflow → sélectionner ce workflow.",
+        "height": 360,
+        "width": 500,
+        "color": 3
+      },
+      "id": "3c1c8922-76aa-4664-9ccd-f8a870116c70",
+      "name": "📌 Error Handler Doc",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "031a2758-fae0-4f4b-ab01-9ef24f4fbde0",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        544,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const err = $input.first().json;\n  \n  const workflowName = err.workflow?.name || 'Workflow inconnu';\n  const workflowId = err.workflow?.id || '?';\n  const nodeName = err.execution?.lastNodeExecuted || 'Nœud inconnu';\n  const errorMsg = err.error?.message || JSON.stringify(err.error || 'Erreur inconnue');\n  const errorType = err.error?.name || 'Error';\n  const execId = err.execution?.id || '?';\n  const execMode = err.execution?.mode || 'unknown';\n  const timestamp = new Date().toLocaleString('fr-FR', { timeZone: 'Africa/Casablanca' });\n\n  // Severity detection\n  let severity = '🟡';\n  let severityLabel = 'AVERTISSEMENT';\n  if (errorMsg.includes('429') || errorMsg.includes('quota')) {\n    severity = '🔴'; severityLabel = 'QUOTA DÉPASSÉ';\n  } else if (errorMsg.includes('timeout') || errorMsg.includes('ECONNREFUSED')) {\n    severity = '🔴'; severityLabel = 'CONNEXION ÉCHOUÉE';\n  } else if (errorMsg.includes('credential') || errorMsg.includes('auth') || errorMsg.includes('401') || errorMsg.includes('403')) {\n    severity = '🔴'; severityLabel = 'ERREUR CREDENTIAL';\n  } else if (errorMsg.includes('Cannot read') || errorMsg.includes('undefined') || errorMsg.includes('null')) {\n    severity = '🟠'; severityLabel = 'ERREUR CODE';\n  }\n\n  const execUrl = 'https://n8n.example.com/workflow/' + workflowId + '/executions/' + execId;\n\n  const telegramMsg = severity + ' *ERREUR WORKFLOW — Agence Démo*\\n\\n' +\n    '*Sévérité :* ' + severityLabel + '\\n' +\n    '*Workflow :* ' + workflowName + '\\n' +\n    '*Nœud :* ' + nodeName + '\\n' +\n    '*Erreur :* ' + errorMsg.substring(0, 200) + (errorMsg.length > 200 ? '...' : '') + '\\n' +\n    '*Type :* ' + errorType + '\\n' +\n    '*Mode :* ' + execMode + '\\n' +\n    '*Exécution :* #' + execId + '\\n' +\n    '*Heure :* ' + timestamp + '\\n\\n' +\n    '🔗 [Voir l\\'exécution](' + execUrl + ')';\n\n  const notionTitle = severity + ' [' + severityLabel + '] ' + nodeName + ' — ' + timestamp;\n  const notionContent = 'Workflow: ' + workflowName + '\\nNœud: ' + nodeName + '\\nErreur: ' + errorMsg + '\\nType: ' + errorType + '\\nMode: ' + execMode + '\\nExécution ID: ' + execId + '\\nURL: ' + execUrl + '\\nHeure: ' + timestamp;\n\n  return [{ json: {\n    telegramMsg,\n    notionTitle,\n    notionContent,\n    severity: severityLabel,\n    workflowName,\n    nodeName,\n    errorMsg,\n    execId,\n    execUrl,\n    timestamp\n  }}];\n\n} catch(e) {\n  return [{ json: {\n    telegramMsg: '🔴 *ERREUR CRITIQUE — Error Handler lui-même a planté*\\n' + e.message,\n    notionTitle: '🔴 Erreur Handler — ' + new Date().toISOString(),\n    notionContent: e.message,\n    severity: 'CRITIQUE',\n    workflowName: 'Error Handler',\n    nodeName: 'Format Error',\n    errorMsg: e.message,\n    execId: '?',\n    execUrl: '',\n    timestamp: new Date().toISOString()\n  }}];\n}"
+      },
+      "id": "05cec80b-9f7d-44a6-bdb2-a0f6252bd47c",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        784,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/botTELEGRAM_BOT_TOKEN/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "TELEGRAM_ADMIN_CHAT_ID_HERE"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.telegramMsg }}"
+            },
+            {
+              "name": "parse_mode",
+              "value": "Markdown"
+            },
+            {
+              "name": "disable_web_page_preview",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e1fef326-7d42-44b9-b2ca-0e183f9e1b42",
+      "name": "Notify Admin Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1024,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "check-quota",
+              "leftValue": "={{ $('Format Error').first().json.severity }}",
+              "rightValue": "QUOTA DÉPASSÉ",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "15f13f64-b88d-48d2-81cf-5ff031dc3a0d",
+      "name": "IF Quota OpenAI",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1264,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/botTELEGRAM_BOT_TOKEN/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "TELEGRAM_ADMIN_CHAT_ID_HERE"
+            },
+            {
+              "name": "text",
+              "value": "=⚠️ *ACTION REQUISE — Quota OpenAI dépassé*\n\nLe réceptionniste IA ONEX est temporairement hors service.\n\n*Cause :* Quota API OpenAI épuisé (erreur 429)\n*Impact :* Tous les canaux IA (Chat, Email, Telegram, WhatsApp, Voix)\n\n*Actions immédiates :*\n1️⃣ Vérifier le quota sur platform.openai.com\n2️⃣ Recharger le crédit si nécessaire\n3️⃣ Le service reprendra automatiquement\n\n⏱️ {{ $('Format Error').first().json.timestamp }}"
+            },
+            {
+              "name": "parse_mode",
+              "value": "Markdown"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f5626082-806c-43f9-9a81-2521117468ce",
+      "name": "Alerte Quota OpenAI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1504,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "err-log-1",
+              "name": "logged",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "err-log-2",
+              "name": "message",
+              "value": "Erreur non-quota traitée et notifiée",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "59f934fe-26a2-4593-93c4-b61d0e0c63eb",
+      "name": "Erreur Notifiée",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1504,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Notify Admin Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Admin Telegram": {
+      "main": [
+        [
+          {
+            "node": "IF Quota OpenAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Quota OpenAI": {
+      "main": [
+        [
+          {
+            "node": "Alerte Quota OpenAI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Erreur Notifiée",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  }
+}

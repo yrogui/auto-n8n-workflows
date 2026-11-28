@@ -1,0 +1,715 @@
+{
+  "name": "expertiaX — Newsletter Subscribe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## expertiaX — Newsletter Subscribe V1\n\n**Version** : 1.0.0 · **Date** : 2026-05-14 · **Auteur** : Yassine Rogui\n\n**Pipeline résumé** :\n1. Webhook POST `/webhook/expertiax-newsletter-subscribe`\n2. Validate Input : honeypot, consent, email regex, normalisation\n3. IF Input Valid → sinon Respond Invalid (soft 200)\n4. Notion Fetch Recent (getAll limit 100)\n5. Match by Email côté JS (pas de filter Notion natif)\n6. IF Lead Found\n   - true → Switch on Status\n     - Confirmé / Désabonné / inconnu → Respond Already Subscribed (silencieux)\n     - En attente → Notion Update Resend Count → email renvoi → Respond Resent\n   - false → Generate Lead Data (UUID) → Notion Create Lead → email confirm → Respond Pending\n\n**Limites connues** :\n- Fetch limité à 100 leads. Si > 100 inscriptions/jour, paginer ou activer filter API Notion natif.\n- UUID v4 via `crypto.randomUUID()` — nécessite Node ≥ 19 dans n8n. Fallback Math.random() intégré.\n\n**Credentials à créer avant import** :\n- `Notion account` (déjà existant)\n- `EXPERTIAX SMTP contact@` (nouveau — voir handoff deployment)\n\n**Env vars à définir** :\n- `EXPERTIAX_NOTION_DB_ID` — ID de la DB Notion \"Newsletter Leads ExpertiaX\"\n- `EXPERTIAX_BASE_URL` — https://expertiax.com",
+        "height": 620,
+        "width": 520,
+        "color": 4
+      },
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "Doc",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "expertiax-newsletter-subscribe",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "11111111-1111-4111-a111-111111111111",
+      "name": "Webhook Subscribe",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        32,
+        432
+      ],
+      "webhookId": "REPLACE_ME"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === VALIDATE INPUT ===\n// Honeypot, consent, email regex, normalisation source/leadMagnet, truncate UA\n\nconst body = $input.first().json.body || $input.first().json;\nconst headers = $input.first().json.headers || {};\n\nconst email = (body.email || '').trim().toLowerCase();\nconst consent = body.consent === true || body.consent === 'true';\nconst honeypot = (body.honeypot || '').trim();\nconst rawSource = (body.source || '').trim().toLowerCase();\nconst rawLeadMagnet = (body.leadMagnet || '').trim().toLowerCase();\nconst metadata = body.metadata || {};\n\nconst metaIp = (\n  (metadata.ip || headers['x-forwarded-for'] || headers['cf-connecting-ip'] || headers['x-real-ip'] || '')\n  .split(',')[0] || 'unknown'\n).trim();\nconst userAgent = (metadata.userAgent || headers['user-agent'] || '').substring(0, 500);\nconst timestamp = new Date().toISOString();\n\n// 0. HONEYPOT — silencieux côté bot\nif (honeypot.length > 0) {\n  return [{ json: { success: false, error: 'HONEYPOT_TRIGGERED', timestamp } }];\n}\n\n// 1. CONSENT\nif (!consent) {\n  return [{ json: { success: false, error: 'CONSENT_REQUIRED', email, timestamp } }];\n}\n\n// 2. EMAIL FORMAT (RFC 5322 simplifiée)\nconst emailRegex = /^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$/;\nif (!email || !emailRegex.test(email)) {\n  return [{ json: { success: false, error: 'INVALID_EMAIL', email, timestamp } }];\n}\n\n// 3. SOURCE ENUM — default 'other'\nconst sourceMap = {\n  'checklist-ccaas': 'Checklist CCaaS',\n  'footer': 'Footer',\n  'blog': 'Blog',\n  'other': 'Autre'\n};\nconst source = sourceMap[rawSource] ? rawSource : 'other';\nconst sourceLabel = sourceMap[source];\n\n// 4. LEAD MAGNET ENUM — default 'none'\nconst leadMagnetMap = {\n  'checklist-migration-ccaas': 'Checklist migration CCaaS',\n  'none': 'Aucun'\n};\nconst leadMagnet = leadMagnetMap[rawLeadMagnet] ? rawLeadMagnet : 'none';\nconst leadMagnetLabel = leadMagnetMap[leadMagnet];\n\nreturn [{\n  json: {\n    success: true,\n    email,\n    consent,\n    source,\n    sourceLabel,\n    leadMagnet,\n    leadMagnetLabel,\n    ip: metaIp,\n    userAgent,\n    timestamp\n  }\n}];"
+      },
+      "id": "22222222-2222-4222-a222-222222222222",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond-input-valid",
+              "leftValue": "={{ $json.success }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "33333333-3333-4333-a333-333333333333",
+      "name": "IF Input Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        512,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "getAll",
+        "databaseId": {
+          "__rl": true,
+          "value": "={{ $env.EXPERTIAX_NOTION_DB_ID }}",
+          "mode": "id",
+          "cachedResultName": "Newsletter Leads ExpertiaX"
+        },
+        "limit": 100,
+        "options": {}
+      },
+      "id": "44444444-4444-4444-a444-444444444444",
+      "name": "Notion — Fetch Recent",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        752,
+        432
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_ME",
+          "name": "notionApi (à configurer)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === MATCH BY EMAIL ===\n// getAll + filter JS — pas de filter Notion natif (plus robuste à toutes versions n8n)\n\nconst incomingData = $('Validate Input').first().json;\nconst existingPages = $input.all();\nconst targetEmail = incomingData.email;\n\nlet existingLead = null;\n\nfor (const item of existingPages) {\n  const page = item.json;\n  const emailProp = page.properties?.['Email']?.title?.[0]?.plain_text || '';\n  if (emailProp.toLowerCase().trim() === targetEmail) {\n    existingLead = page;\n    break;\n  }\n}\n\nif (existingLead) {\n  const status = existingLead.properties?.['Statut']?.select?.name || 'En attente';\n  const token = existingLead.properties?.['Token confirmation']?.rich_text?.[0]?.plain_text || '';\n  const resendCount = existingLead.properties?.['Tentatives renvoi']?.number || 0;\n  return [{\n    json: {\n      ...incomingData,\n      found: true,\n      existingPageId: existingLead.id,\n      existingStatus: status,\n      token,\n      resendCount\n    }\n  }];\n}\n\nreturn [{ json: { ...incomingData, found: false } }];"
+      },
+      "id": "55555555-5555-4555-a555-555555555555",
+      "name": "Match by Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond-lead-found",
+              "leftValue": "={{ $json.found }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "66666666-6666-4666-a666-666666666666",
+      "name": "IF Lead Found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1232,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "rules",
+        "options": {},
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-confirme",
+                    "leftValue": "={{ $json.existingStatus }}",
+                    "rightValue": "Confirmé",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Confirmé"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-attente",
+                    "leftValue": "={{ $json.existingStatus }}",
+                    "rightValue": "En attente",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "En attente"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-desabonne",
+                    "leftValue": "={{ $json.existingStatus }}",
+                    "rightValue": "Désabonné",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Désabonné"
+            }
+          ]
+        },
+        "fallbackOutput": "extra"
+      },
+      "id": "77777777-7777-4777-a777-777777777777",
+      "name": "Switch on Status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1472,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "update",
+        "pageId": "={{ $json.existingPageId }}",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Tentatives renvoi|number",
+              "numberValue": "={{ $json.resendCount + 1 }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "88888888-8888-4888-a888-888888888888",
+      "name": "Notion — Update Resend Count",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        1712,
+        272
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_ME",
+          "name": "notionApi (à configurer)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === PREPARE RESEND EMAIL CONTEXT ===\n// Lit token depuis Match by Email, reconstruit confirmUrl\n\nconst matchData = $('Match by Email').first().json;\nconst email = matchData.email;\nconst baseUrl = process.env.EXPERTIAX_BASE_URL || 'https://expertiax.com';\nconst confirmUrl = `${baseUrl}/newsletter/confirm?token=${matchData.token}`;\n\nconst html = `<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Confirmez votre inscription &#8212; ExpertiaX</title><style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&display=swap');</style></head><body style=\"margin:0;padding:0;background-color:#FAFAF7;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;color:#0B0F14;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" bgcolor=\"#FAFAF7\"><tr><td align=\"center\" style=\"padding:32px 16px;\"><table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"max-width:600px;width:100%;background-color:#FAFAF7;\"><tr><td style=\"padding:32px 40px 24px;border-bottom:1px solid #C9CDD3;\"><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:italic;font-size:22px;color:#0B0F14;letter-spacing:-0.02em;\">expertia</span><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:normal;font-size:22px;color:#8B5A2B;letter-spacing:-0.02em;\">X</span></td></tr><tr><td style=\"padding:32px 40px 8px;\"><p style=\"margin:0;font-size:10px;font-weight:600;color:#8B5A2B;letter-spacing:0.12em;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">CONFIRMATION D'INSCRIPTION</p></td></tr><tr><td style=\"padding:0 40px 24px;\"><h1 style=\"margin:0;font-family:'Instrument Serif',Georgia,serif;font-size:28px;font-weight:400;color:#0F2A44;line-height:1.25;\">Confirmez votre inscription.</h1></td></tr><tr><td style=\"padding:0 40px 24px;\"><p style=\"margin:0 0 16px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Bonjour,</p><p style=\"margin:0 0 16px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Vous venez de demander &#224; recevoir notre checklist <strong style=\"color:#0B0F14;\">&#171;&nbsp;Migration CCaaS &#8212; 25 points de contr&#244;le avant go-live&nbsp;&#187;</strong>, ainsi que nos retours terrain mensuels sur les programmes CX et CCaaS.</p><p style=\"margin:0 0 28px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Pour finaliser votre inscription, confirmez votre adresse email :</p></td></tr><tr><td align=\"center\" style=\"padding:0 40px 28px;\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td style=\"background-color:#0F2A44;border-radius:2px;\"><a href=\"${confirmUrl}\" target=\"_blank\" style=\"display:inline-block;padding:14px 28px;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;font-size:14px;font-weight:500;color:#FAFAF7;text-decoration:none;\">Confirmer mon inscription</a></td></tr></table></td></tr><tr><td style=\"padding:0 40px 32px;\"><p style=\"margin:0;font-size:12px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :<br><a href=\"${confirmUrl}\" style=\"color:#8B5A2B;word-break:break-all;font-size:11px;\">${confirmUrl}</a></p></td></tr><tr><td style=\"padding:0 40px;\"><hr style=\"border:none;border-top:1px solid #C9CDD3;margin:0;\"></td></tr><tr><td style=\"padding:24px 40px 8px;\"><p style=\"margin:0 0 4px;font-size:13px;color:#0B0F14;font-weight:500;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Yassine Rogui &#8212; Fondateur &amp; Practice Leader</p><p style=\"margin:0;font-size:12px;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\"><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:italic;\">expertia</span><span style=\"font-family:'Instrument Serif',Georgia,serif;color:#8B5A2B;\">X</span> &#183; Architectes de l'Exp&#233;rience Client</p></td></tr><tr><td style=\"padding:16px 40px 32px;border-top:1px solid #C9CDD3;\"><p style=\"margin:0 0 8px;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Vous recevez cet email parce que vous vous &#234;tes inscrit sur <strong>expertiax.com</strong>. Si ce n'est pas vous, ignorez ce message &#8212; aucune autre action ne sera d&#233;clench&#233;e.</p><p style=\"margin:0 0 8px;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">1 email / mois &middot; D&#233;sinscription en 1 clic dans chaque message &middot; Droits RGPD : <a href=\"mailto:contact@example.com\" style=\"color:#5C6470;\">contact@example.com</a></p><p style=\"margin:0;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">ExpertiaX SASU &middot; 60 rue Fran&#231;ois Ier 75008 Paris &middot; SIREN 992&nbsp;018&nbsp;234</p></td></tr></table></td></tr></table></body></html>`;\n\nreturn [{ json: { email, htmlBody: html } }];"
+      },
+      "id": "99999999-9999-4999-a999-999999999999",
+      "name": "Prepare Resend Email Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1952,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "contact@example.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "Confirmez votre inscription · ExpertiaX",
+        "emailFormat": "html",
+        "html": "={{ $json.htmlBody }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+      "name": "Send Confirmation Email — Resend",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [
+        2192,
+        272
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_ME",
+          "name": "smtp (à configurer)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, status: 'resent_confirmation' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb",
+      "name": "Respond — Resent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2432,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, status: 'already_subscribed' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cccccccc-cccc-4ccc-accc-cccccccccccc",
+      "name": "Respond — Already Subscribed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1712,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// === GENERATE LEAD DATA ===\n// UUID v4 via crypto.randomUUID() (Node >= 19) avec fallback Math.random\n\nconst data = $('Validate Input').first().json;\nconst baseUrl = process.env.EXPERTIAX_BASE_URL || 'https://expertiax.com';\n\nconst uuidv4 =\n  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'\n    ? () => crypto.randomUUID()\n    : () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n        const r = Math.random() * 16 | 0;\n        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n      });\n\nconst token = uuidv4();\nconst confirmUrl = `${baseUrl}/newsletter/confirm?token=${token}`;\n\nreturn [{\n  json: {\n    ...data,\n    token,\n    confirmUrl\n  }\n}];"
+      },
+      "id": "dddddddd-dddd-4ddd-addd-dddddddddddd",
+      "name": "Generate Lead Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "databaseId": {
+          "__rl": true,
+          "value": "={{ $env.EXPERTIAX_NOTION_DB_ID }}",
+          "mode": "id",
+          "cachedResultName": "Newsletter Leads ExpertiaX"
+        },
+        "title": "={{ $json.email }}",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Token confirmation|rich_text",
+              "textContent": "={{ $json.token }}"
+            },
+            {
+              "key": "Statut|select",
+              "selectValue": "En attente"
+            },
+            {
+              "key": "Date inscription|date",
+              "date": "={{ $json.timestamp }}"
+            },
+            {
+              "key": "Source|select",
+              "selectValue": "={{ $json.sourceLabel }}"
+            },
+            {
+              "key": "Lead magnet|select",
+              "selectValue": "={{ $json.leadMagnetLabel }}"
+            },
+            {
+              "key": "Consent RGPD|checkbox",
+              "checkboxValue": true
+            },
+            {
+              "key": "IP inscription|rich_text",
+              "textContent": "={{ $json.ip }}"
+            },
+            {
+              "key": "User agent|rich_text",
+              "textContent": "={{ $json.userAgent }}"
+            },
+            {
+              "key": "Tentatives renvoi|number",
+              "numberValue": 0
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee",
+      "name": "Notion — Create Lead",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        1712,
+        592
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_ME",
+          "name": "notionApi (à configurer)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === PREPARE NEW EMAIL CONTEXT ===\n// Lit token depuis Generate Lead Data, construit le HTML email\n\nconst leadData = $('Generate Lead Data').first().json;\nconst email = leadData.email;\nconst confirmUrl = leadData.confirmUrl;\n\nconst html = `<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Confirmez votre inscription &#8212; ExpertiaX</title><style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&display=swap');</style></head><body style=\"margin:0;padding:0;background-color:#FAFAF7;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;color:#0B0F14;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" bgcolor=\"#FAFAF7\"><tr><td align=\"center\" style=\"padding:32px 16px;\"><table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"max-width:600px;width:100%;background-color:#FAFAF7;\"><tr><td style=\"padding:32px 40px 24px;border-bottom:1px solid #C9CDD3;\"><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:italic;font-size:22px;color:#0B0F14;letter-spacing:-0.02em;\">expertia</span><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:normal;font-size:22px;color:#8B5A2B;letter-spacing:-0.02em;\">X</span></td></tr><tr><td style=\"padding:32px 40px 8px;\"><p style=\"margin:0;font-size:10px;font-weight:600;color:#8B5A2B;letter-spacing:0.12em;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">CONFIRMATION D'INSCRIPTION</p></td></tr><tr><td style=\"padding:0 40px 24px;\"><h1 style=\"margin:0;font-family:'Instrument Serif',Georgia,serif;font-size:28px;font-weight:400;color:#0F2A44;line-height:1.25;\">Confirmez votre inscription.</h1></td></tr><tr><td style=\"padding:0 40px 24px;\"><p style=\"margin:0 0 16px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Bonjour,</p><p style=\"margin:0 0 16px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Vous venez de demander &#224; recevoir notre checklist <strong style=\"color:#0B0F14;\">&#171;&nbsp;Migration CCaaS &#8212; 25 points de contr&#244;le avant go-live&nbsp;&#187;</strong>, ainsi que nos retours terrain mensuels sur les programmes CX et CCaaS.</p><p style=\"margin:0 0 28px;font-size:15px;line-height:1.65;color:#2B3038;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Pour finaliser votre inscription, confirmez votre adresse email :</p></td></tr><tr><td align=\"center\" style=\"padding:0 40px 28px;\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td style=\"background-color:#0F2A44;border-radius:2px;\"><a href=\"${confirmUrl}\" target=\"_blank\" style=\"display:inline-block;padding:14px 28px;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;font-size:14px;font-weight:500;color:#FAFAF7;text-decoration:none;\">Confirmer mon inscription</a></td></tr></table></td></tr><tr><td style=\"padding:0 40px 32px;\"><p style=\"margin:0;font-size:12px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :<br><a href=\"${confirmUrl}\" style=\"color:#8B5A2B;word-break:break-all;font-size:11px;\">${confirmUrl}</a></p></td></tr><tr><td style=\"padding:0 40px;\"><hr style=\"border:none;border-top:1px solid #C9CDD3;margin:0;\"></td></tr><tr><td style=\"padding:24px 40px 8px;\"><p style=\"margin:0 0 4px;font-size:13px;color:#0B0F14;font-weight:500;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Yassine Rogui &#8212; Fondateur &amp; Practice Leader</p><p style=\"margin:0;font-size:12px;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\"><span style=\"font-family:'Instrument Serif',Georgia,serif;font-style:italic;\">expertia</span><span style=\"font-family:'Instrument Serif',Georgia,serif;color:#8B5A2B;\">X</span> &#183; Architectes de l'Exp&#233;rience Client</p></td></tr><tr><td style=\"padding:16px 40px 32px;border-top:1px solid #C9CDD3;\"><p style=\"margin:0 0 8px;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">Vous recevez cet email parce que vous vous &#234;tes inscrit sur <strong>expertiax.com</strong>. Si ce n'est pas vous, ignorez ce message &#8212; aucune autre action ne sera d&#233;clench&#233;e.</p><p style=\"margin:0 0 8px;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">1 email / mois &middot; D&#233;sinscription en 1 clic dans chaque message &middot; Droits RGPD : <a href=\"mailto:contact@example.com\" style=\"color:#5C6470;\">contact@example.com</a></p><p style=\"margin:0;font-size:11px;line-height:1.65;color:#5C6470;font-family:'Geist','Calibri',Helvetica,Arial,sans-serif;\">ExpertiaX SASU &middot; 60 rue Fran&#231;ois Ier 75008 Paris &middot; SIREN 992&nbsp;018&nbsp;234</p></td></tr></table></td></tr></table></body></html>`;\n\nreturn [{ json: { email, htmlBody: html } }];"
+      },
+      "id": "ffffffff-ffff-4fff-afff-ffffffffffff",
+      "name": "Prepare New Email Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1952,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "contact@example.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "Confirmez votre inscription · ExpertiaX",
+        "emailFormat": "html",
+        "html": "={{ $json.htmlBody }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "00000000-0000-4000-a000-000000000001",
+      "name": "Send Confirmation Email — New",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [
+        2192,
+        592
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_ME",
+          "name": "smtp (à configurer)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, status: 'pending_confirmation' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "00000000-0000-4000-a000-000000000002",
+      "name": "Respond — Pending",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2432,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: $json.error || 'INTERNAL_ERROR' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "00000000-0000-4000-a000-000000000003",
+      "name": "Respond — Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        752,
+        592
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Subscribe": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "IF Input Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Input Valid": {
+      "main": [
+        [
+          {
+            "node": "Notion — Fetch Recent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion — Fetch Recent": {
+      "main": [
+        [
+          {
+            "node": "Match by Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match by Email": {
+      "main": [
+        [
+          {
+            "node": "IF Lead Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Lead Found": {
+      "main": [
+        [
+          {
+            "node": "Switch on Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Lead Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch on Status": {
+      "main": [
+        [
+          {
+            "node": "Respond — Already Subscribed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notion — Update Resend Count",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Already Subscribed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Already Subscribed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion — Update Resend Count": {
+      "main": [
+        [
+          {
+            "node": "Prepare Resend Email Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Resend Email Context": {
+      "main": [
+        [
+          {
+            "node": "Send Confirmation Email — Resend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Confirmation Email — Resend": {
+      "main": [
+        [
+          {
+            "node": "Respond — Resent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Lead Data": {
+      "main": [
+        [
+          {
+            "node": "Notion — Create Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion — Create Lead": {
+      "main": [
+        [
+          {
+            "node": "Prepare New Email Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare New Email Context": {
+      "main": [
+        [
+          {
+            "node": "Send Confirmation Email — New",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Confirmation Email — New": {
+      "main": [
+        [
+          {
+            "node": "Respond — Pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}
